@@ -13,9 +13,21 @@ namespace Roguelike.UI
         [SerializeField] private Image healthFill;
         [SerializeField] private Text blockLabel;
         private CombatantState state;
+        public CombatantState State => state;
+        public Outline TargetOutline { get; private set; }
+        public bool Contains(Vector2 position, Camera camera) =>
+            state != null && state.CurrentHealth > 0 && portrait.isActiveAndEnabled
+            && RectTransformUtility.RectangleContainsScreenPoint(portrait.rectTransform, position, camera);
         private Color healthColor;
         private Text statusHelp;
-        private void Awake() => healthColor = healthFill.color;
+        private void Awake()
+        {
+            healthColor = healthFill.color;
+            TargetOutline = portrait.gameObject.AddComponent<Outline>();
+            TargetOutline.effectDistance = new Vector2(3, 3);
+            TargetOutline.effectColor = new Color(1f, .8f, .26f, .95f);
+            TargetOutline.enabled = false;
+        }
         public Image Portrait => portrait;
         private Sprite boundsSprite;
         private Vector2 visibleMin;
@@ -125,6 +137,7 @@ namespace Roguelike.UI
 
         public void Unbind()
         {
+            if (TargetOutline != null) TargetOutline.enabled = false;
             if (statusHelp != null) statusHelp.transform.parent.gameObject.SetActive(false);
             if (state != null) state.Changed -= Refresh;
             state = null;

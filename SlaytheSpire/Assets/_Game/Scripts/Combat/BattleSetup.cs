@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Roguelike.UI;
 using UnityEngine;
 using UnityEngine.UI;
@@ -6,11 +7,12 @@ using Roguelike.Cards;
 
 namespace Roguelike.Combat
 {
-    public enum BattlePhase { Inactive, PlayerTurn, EnemyTurn, Victory, Defeat }
-
     public sealed class BattleSetup : MonoBehaviour
     {
-        private const int CardsPerTurn = 5;
+        private readonly Dictionary<string, CardDefinition> cards = new Dictionary<string, CardDefinition>();
+        private readonly List<CombatantView> opponents = new List<CombatantView>();
+        private BattleTurns turns;
+        private CombatResolver resolver;
 
         [SerializeField] private CharacterDefinition character;
         [SerializeField] private EnemyPool enemyPool;
@@ -22,12 +24,9 @@ namespace Roguelike.Combat
         [SerializeField] private Button endTurnButton;
         [SerializeField] private RunState runState;
         [SerializeField] private CardDefinition[] cardDefinitions = System.Array.Empty<CardDefinition>();
-        private bool playingCard;
         [SerializeField] private string energyFormat = "ENERGY  {0} / {1}";
         private int enemyActionIndex;
-        private float enemyActionAt;
-        private bool enemyActed;
-        public int TurnNumber { get; private set; }
+        public int TurnNumber => turns?.Number ?? 0;
         public event System.Action<CardDefinition> CardPlayed;
         public event System.Action<Image, int> DamageShown;
 
@@ -38,14 +37,20 @@ namespace Roguelike.Combat
         public CombatantState Enemy { get; private set; }
         public EnemyDefinition SelectedEnemy { get; private set; }
         public EnemyAction CurrentEnemyAction { get; private set; }
-        public BattlePhase Phase { get; private set; }
+        public BattlePhase Phase => turns?.Phase ?? BattlePhase.Inactive;
         public Image EnemyPortrait => enemyView.Portrait;
         public Image PlayerPortrait => playerView.Portrait;
 
         public CardDefinition FindCard(string id)
         {
-            foreach (var card in cardDefinitions)
-                if (card != null && card.Id == id) return card;
+            return id != null && cards.TryGetValue(id, out var card) ? card : null;
+        }
+
+        public CombatantView TargetAt(bool enemy, Vector2 position, Camera camera)
+        {
+            if (!enemy) return playerView.Contains(position, camera) ? playerView : null;
+            foreach (var view in opponents)
+                if (view.Contains(position, camera)) return view;
             return null;
         }
 
@@ -56,43 +61,26 @@ namespace Roguelike.Combat
 
         public bool TryPlayCard(int index, CombatantState target)
         {
-            if (playingCard || !isActiveAndEnabled || Phase != BattlePhase.PlayerTurn || Piles == null
-                || index < 0 || index >= Piles.Hand.Count) return false;
+            if (!isActiveAndEnabled || Phase != BattlePhase.PlayerTurn || Piles == null
+                || index < 0 || index >= Piles.Hand.Count || target == null) return false;
             var card = FindCard(Piles.Hand[index]);
-            if (card == null || card.EffectCount == 0 || card.Cost < 0 || card.Cost > Player.CurrentEnergy
-                || target != (card.TargetsEnemy ? Enemy : Player.Combatant)) return false;
+            if (card == null) return false;
+            if (!card.TargetsEnemy && target != Player.Combatant) return false;
+            if (card.TargetsEnemy && FindOpponent(target) == null) return false;
+            return resolver.TryPlay(card, index, Piles, Player, target);
+        }
 
-            playingCard = true;
-            try
-            {
-                Player.SetEnergy(Player.CurrentEnergy - card.Cost);
-                Piles.DiscardFromHand(index);
-                CardPlayed?.Invoke(card);
-                for (int i = 0; i < card.EffectCount && Phase == BattlePhase.PlayerTurn; i++)
-                {
-                    var effect = card.GetEffect(i);
-                    switch (effect.Type)
-                    {
-                        case CardEffectType.Damage:
-                            Attack(Player.Combatant, Enemy, EnemyPortrait, effect.Amount);
-                            break;
-                        case CardEffectType.Block:
-                            Player.Combatant.SetBlock(Player.Combatant.Block + effect.Amount);
-                            break;
-                        case CardEffectType.Vulnerable:
-                            Enemy.AddVulnerable(effect.Amount);
-                            break;
-                        case CardEffectType.Weak:
-                            Enemy.AddWeak(effect.Amount);
-                            break;
-                        case CardEffectType.Strength:
-                            Player.Combatant.AddStrength(effect.Amount);
-                            break;
-                    }
-                }
-                return true;
-            }
-            finally { playingCard = false; }
+        private CombatantView FindOpponent(CombatantState target)
+        {
+            foreach (var view in opponents)
+                if (view.State == target) return view;
+            return null;
+        }
+
+        private void OnDamage(CombatantState target, int amount)
+        {
+            var view = target == Player.Combatant ? playerView : FindOpponent(target);
+            if (view != null) DamageShown?.Invoke(view.Portrait, amount);
         }
 
         private void Start() => InitializeBattle();
@@ -109,43 +97,21 @@ namespace Roguelike.Combat
             RefreshEndTurnButton();
         }
 
-        private void Update()
-        {
-            if (Phase != BattlePhase.EnemyTurn || Time.time < enemyActionAt) return;
-            if (enemyActed)
-            {
-                BeginPlayerTurn();
-                return;
-            }
-            enemyActed = true;
-            enemyActionAt = Time.time + .55f;
-            ResolveEnemyTurn();
-        }
-
-        private void Attack(CombatantState attacker, CombatantState target, Image portrait, int amount)
-        {
-            int before = target.CurrentHealth;
-            target.TakeDamage(attacker.AttackDamage(amount, target));
-            int lost = before - target.CurrentHealth;
-            if (lost > 0) DamageShown?.Invoke(portrait, lost);
-        }
+        private void Update() => turns?.Tick(Time.time);
 
         public void EndTurn()
         {
-            if (playingCard || !isActiveAndEnabled || Phase != BattlePhase.PlayerTurn) return;
-
+            if (!isActiveAndEnabled || Phase != BattlePhase.PlayerTurn || resolver.PlayingCard) return;
             statusLabel.text = "";
-            enemyActed = false;
-            enemyActionAt = Time.time + .85f;
-            SetPhase(BattlePhase.EnemyTurn);
-            if (Player.Combatant.WeakTurns > 0) Player.Combatant.AddWeak(-1);
-            Piles?.DiscardHand();
+            turns.EndPlayerTurn(Time.time);
         }
 
         public void InitializeBattle()
         {
             ReleaseState();
-            TurnNumber = 0;
+            cards.Clear();
+            foreach (var card in cardDefinitions)
+                if (card != null && !string.IsNullOrEmpty(card.Id)) cards.TryAdd(card.Id, card);
             if (playerView == null || enemyView == null || intentView == null
                 || energyLabel == null || statusLabel == null || endTurnButton == null)
             {
@@ -175,6 +141,13 @@ namespace Roguelike.Combat
             enemyView.gameObject.SetActive(true);
             playerView.Bind(character.DisplayName, character.Portrait, Player.Combatant);
             enemyView.Bind(selected.DisplayName, selected.Portrait, Enemy);
+            opponents.Add(enemyView);
+            resolver = new CombatResolver();
+            resolver.CardPlayed += OnCardPlayed;
+            resolver.DamageDealt += OnDamage;
+            turns = new BattleTurns(Player, Piles);
+            turns.PhaseChanged += RefreshEndTurnButton;
+            turns.EnemyActionDue += ResolveEnemyTurn;
             intentView.BindTarget(enemyView);
             enemyActionIndex = 0;
             ShowEnemyAction();
@@ -182,50 +155,16 @@ namespace Roguelike.Combat
             Player.Combatant.Changed += CheckBattleResult;
             Enemy.Changed += CheckBattleResult;
             statusLabel.text = "";
-            BeginPlayerTurn();
+            turns.BeginPlayerTurn();
             Initialized?.Invoke();
         }
 
-        private void BeginPlayerTurn()
-        {
-            if (Phase != BattlePhase.Inactive && Phase != BattlePhase.EnemyTurn) return;
-
-            Player.Combatant.SetBlock(0);
-            if (Phase == BattlePhase.Victory || Phase == BattlePhase.Defeat) return;
-
-            Player.SetEnergy(Player.BaseEnergy);
-            if (Phase == BattlePhase.Inactive || Phase == BattlePhase.EnemyTurn)
-            {
-                TurnNumber++;
-                SetPhase(BattlePhase.PlayerTurn);
-                Piles?.Draw(CardsPerTurn);
-            }
-        }
+        private void OnCardPlayed(CardDefinition card) => CardPlayed?.Invoke(card);
 
         private void ResolveEnemyTurn()
         {
-            Enemy.SetBlock(0);
+            resolver.ResolveEnemyAction(CurrentEnemyAction, Enemy, Player.Combatant);
             if (Phase != BattlePhase.EnemyTurn) return;
-
-            var action = CurrentEnemyAction;
-            var hero = Player.Combatant;
-            if (action.Type == EnemyActionType.Attack)
-                Attack(Enemy, hero, PlayerPortrait, action.Amount);
-
-            if (Phase != BattlePhase.EnemyTurn) return;
-
-            // Tick existing vulnerability after the attack, before applying a new stack.
-            if (hero.VulnerableTurns > 0) hero.AddVulnerable(-1);
-            switch (action.Type)
-            {
-                case EnemyActionType.Block: Enemy.SetBlock(action.Amount); break;
-                case EnemyActionType.Weak: hero.AddWeak(action.Amount); break;
-                case EnemyActionType.Vulnerable: hero.AddVulnerable(action.Amount); break;
-                case EnemyActionType.Strength: Enemy.AddStrength(action.Amount); break;
-            }
-            if (Phase != BattlePhase.EnemyTurn) return;
-            if (Enemy.WeakTurns > 0) Enemy.AddWeak(-1);
-            if (Enemy.VulnerableTurns > 0) Enemy.AddVulnerable(-1);
             enemyActionIndex = (enemyActionIndex + 1) % SelectedEnemy.ActionCount;
             ShowEnemyAction();
         }
@@ -258,16 +197,10 @@ namespace Roguelike.Combat
 
         private void FinishBattle(BattlePhase result, string message)
         {
-            SetPhase(result);
+            turns.Finish(result == BattlePhase.Victory);
             CurrentEnemyAction = null;
             intentView.Clear();
             statusLabel.text = message;
-        }
-
-        private void SetPhase(BattlePhase phase)
-        {
-            Phase = phase;
-            RefreshEndTurnButton();
         }
 
         private void RefreshEndTurnButton()
@@ -284,7 +217,20 @@ namespace Roguelike.Combat
         }
         private void ReleaseState()
         {
-            SetPhase(BattlePhase.Inactive);
+            if (turns != null)
+            {
+                turns.PhaseChanged -= RefreshEndTurnButton;
+                turns.EnemyActionDue -= ResolveEnemyTurn;
+                turns = null;
+            }
+            if (resolver != null)
+            {
+                resolver.CardPlayed -= OnCardPlayed;
+                resolver.DamageDealt -= OnDamage;
+                resolver = null;
+            }
+            opponents.Clear();
+            RefreshEndTurnButton();
             if (Player != null)
             {
                 Player.Changed -= RefreshEnergy;

@@ -222,6 +222,20 @@ namespace Roguelike.Editor
 
             Require(setup.Phase == BattlePhase.PlayerTurn && endTurn.IsInteractable(), "Battle must start on a playable player turn.");
             BattleLayoutChecks.AssertHandInput(hand);
+            int attackIndex = setup.Piles.Hand.ToList().FindIndex(id => setup.FindCard(id).TargetsEnemy);
+            var sample = hand.GetComponentsInChildren<EventTrigger>()[attackIndex];
+            click.position = RectTransformUtility.WorldToScreenPoint(null, setup.EnemyPortrait.transform.position);
+            sample.OnPointerDown(click);
+            sample.OnDrag(click);
+            var timer = new System.Diagnostics.Stopwatch();
+            long allocated = GC.GetAllocatedBytesForCurrentThread();
+            timer.Start();
+            for (int i = 0; i < 1000; i++) sample.OnDrag(click);
+            timer.Stop();
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - allocated;
+            Debug.Log($"DRAG_PROFILE 1000 events: {bytes} bytes, {timer.Elapsed.TotalMilliseconds:F2} ms");
+            click.position = RectTransformUtility.WorldToScreenPoint(null, hand.position);
+            sample.OnPointerUp(click);
             setup.Enemy.AddStrength(1);
             setup.Enemy.AddWeak(1);
             setup.Enemy.AddWeak(1);
@@ -284,7 +298,10 @@ namespace Roguelike.Editor
             Require(setup.Player.CurrentEnergy == 3 && setup.Piles.Hand.Count == 10, "Cancelled card consumed resources.");
             DragCard("bash", foe);
             var layer = hand.parent.Find("Battle Effects");
-            Require(layer.Find("Played Card") != null && layer.Find("Damage").GetComponent<Text>().text == "8",
+            var firstPlayedCard = layer.Find("Played Card");
+            var firstNumber = layer.Find("Damage");
+            Require(firstPlayedCard.gameObject.activeSelf && firstNumber.gameObject.activeSelf
+                && firstNumber.GetComponent<Text>().text == "8",
                 "Played card or damage feedback is missing.");
             Require(setup.Enemy.CurrentHealth == 22 && setup.Enemy.VulnerableTurns == 2
                 && setup.Player.CurrentEnergy == 1, "Bash must deal damage before applying Vulnerable.");
@@ -300,8 +317,13 @@ namespace Roguelike.Editor
             Require(!setup.TryPlayCard(0, setup.Enemy), "Card played during enemy turn.");
             yield return null;
             Require(setup.Enemy.VulnerableTurns == 1, "Vulnerable duration did not decrease.");
+            Require(!firstPlayedCard.gameObject.activeSelf && !firstNumber.gameObject.activeSelf,
+                "Completed animations were not returned to the pool.");
             setup.Piles.Draw(5);
             DragCard("defend", hero);
+            Require(firstPlayedCard.gameObject.activeSelf && firstPlayedCard.GetComponent<Image>().sprite == setup.FindCard("defend").Image
+                && firstPlayedCard.localScale == Vector3.one && firstPlayedCard.localRotation == Quaternion.identity,
+                "The pooled card did not reset its image and transform.");
             DragCard("defend", hero);
             Require(setup.Player.Combatant.Block == 10 && setup.Player.CurrentEnergy == 1, "Defense failed to stack.");
             setup.EndTurn();
@@ -317,6 +339,9 @@ namespace Roguelike.Editor
             Debug.Log("CARD_PLAY_CHECKS_PASSED");
             setup.InitializeBattle();
             var firstAction = setup.CurrentEnemyAction;
+            Require(!firstNumber.gameObject.activeSelf && !firstPlayedCard.gameObject.activeSelf,
+                "Restart left an effect active from the previous battle.");
+            Debug.Log("EFFECT_REUSE_CHECKS_PASSED");
             Require(intent.text == "ATTACK  6", "First action was not displayed.");
             endTurn.OnPointerClick(click);
             Require(setup.Phase == BattlePhase.EnemyTurn && !endTurn.IsInteractable(), "Enemy turn must lock the button immediately.");

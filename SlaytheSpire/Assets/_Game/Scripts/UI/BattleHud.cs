@@ -57,29 +57,34 @@ namespace Roguelike.UI
             UnbindBattle();
             if (Application.isPlaying)
             {
-                effects ??= new BattleEffects(this, popupBody.font, (RectTransform)transform.Find("DiscardPile"));
+                if (effects == null)
+                    effects = BattleEffects.Create(transform, popupBody.font, (RectTransform)transform.Find("DiscardPile"));
                 effects.Clear();
             }
             observedPlayer = battle.Player;
             observedPiles = battle.Piles;
-            if (observedPlayer != null) observedPlayer.Combatant.Changed += Refresh;
+            if (observedPlayer != null) observedPlayer.Combatant.Changed += RefreshHealth;
             if (observedPiles != null) observedPiles.Changed += RefreshPiles;
             Refresh();
             RefreshPiles();
         }
         private void UnbindBattle()
         {
-            if (observedPlayer != null) observedPlayer.Combatant.Changed -= Refresh;
+            if (observedPlayer != null) observedPlayer.Combatant.Changed -= RefreshHealth;
             if (observedPiles != null) observedPiles.Changed -= RefreshPiles;
             observedPlayer = null;
             observedPiles = null;
         }
-        public void Refresh()
+        private void RefreshHealth()
         {
-            playerName.text = run.PlayerName;
-            characterName.text = battle.CharacterName;
             health.text = observedPlayer == null ? "--/--"
                 : $"{observedPlayer.Combatant.CurrentHealth}/{observedPlayer.Combatant.MaxHealth}";
+        }
+        public void Refresh()
+        {
+            RefreshHealth();
+            playerName.text = run.PlayerName;
+            characterName.text = battle.CharacterName;
             gold.text = run.Gold.ToString();
             floor.text = run.Floor.ToString();
             deckCount.text = run.Deck.Count.ToString();

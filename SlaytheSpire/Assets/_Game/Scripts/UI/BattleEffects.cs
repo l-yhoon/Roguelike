@@ -5,70 +5,81 @@ using UnityEngine.UI;
 
 namespace Roguelike.UI
 {
-    internal sealed class BattleEffects
+    internal sealed class BattleEffects : MonoBehaviour
     {
-        private readonly BattleHud hud;
-        private readonly RectTransform layer;
-        private readonly RectTransform discardPile;
-        private readonly Font font;
+        private RectTransform layer;
+        private RectTransform discardPile;
+        private Font font;
         private readonly Dictionary<Image, Coroutine> deals = new Dictionary<Image, Coroutine>();
-        private Image banner;
+        private readonly List<Image> cards = new List<Image>();
+        private readonly List<Text> numbers = new List<Text>();
+        private CanvasGroup banner;
+        private Text bannerTitle;
+        private Coroutine fade;
 
-        public BattleEffects(BattleHud hud, Font font, RectTransform discardPile)
+        public static BattleEffects Create(Transform parent, Font font, RectTransform discardPile)
         {
-            this.hud = hud;
-            this.font = font;
-            this.discardPile = discardPile;
-            layer = new GameObject("Battle Effects", typeof(RectTransform)).GetComponent<RectTransform>();
-            layer.SetParent(hud.transform, false);
+            var layer = new GameObject("Battle Effects", typeof(RectTransform)).GetComponent<RectTransform>();
+            layer.SetParent(parent, false);
             layer.anchorMin = Vector2.zero;
             layer.anchorMax = Vector2.one;
             layer.sizeDelta = Vector2.zero;
+            var effects = layer.gameObject.AddComponent<BattleEffects>();
+            effects.layer = layer;
+            effects.font = font;
+            effects.discardPile = discardPile;
+            return effects;
         }
 
         public void Clear()
         {
-            hud.StopAllCoroutines();
+            StopAllCoroutines();
+            fade = null;
             foreach (var slot in deals.Keys)
                 if (slot != null) RestoreSlot(slot);
             deals.Clear();
-            foreach (Transform child in layer)
-            {
-                child.gameObject.SetActive(false);
-                Object.Destroy(child.gameObject);
-            }
-            banner = null;
+            if (banner != null) banner.gameObject.SetActive(false);
+            foreach (var card in cards) ReleaseCard(card);
+            foreach (var number in numbers) number.gameObject.SetActive(false);
         }
 
         public void Turn(bool player, int number)
         {
-            if (banner != null) banner.gameObject.SetActive(false);
-            banner = Graphic<Image>("Turn Banner", layer, new Vector2(1280, 94));
-            banner.color = new Color(.06f, .035f, .02f, .72f);
-            var title = Label(banner.transform, player ? $"플레이어 턴\n<size=18>{number}번째 턴</size>" : "적 턴", 32);
-            title.color = new Color(1f, .86f, .52f);
-            hud.StartCoroutine(FadeBanner(banner.gameObject.AddComponent<CanvasGroup>()));
+            if (banner == null)
+            {
+                var strip = Graphic<Image>("Turn Banner", layer, new Vector2(1280, 94));
+                strip.color = new Color(.06f, .035f, .02f, .72f);
+                banner = strip.gameObject.AddComponent<CanvasGroup>();
+                bannerTitle = Label(strip.transform, "", 32);
+                bannerTitle.color = new Color(1f, .86f, .52f);
+            }
+            if (fade != null) StopCoroutine(fade);
+            bannerTitle.text = player ? $"플레이어 턴\n<size=18>{number}번째 턴</size>" : "적 턴";
+            banner.transform.SetAsLastSibling();
+            banner.gameObject.SetActive(true);
+            fade = StartCoroutine(FadeBanner());
         }
 
-        private IEnumerator FadeBanner(CanvasGroup group)
+        private IEnumerator FadeBanner()
         {
             for (float t = 0; t < 1; t += Time.deltaTime / .85f)
             {
-                group.alpha = Mathf.Clamp01((1 - t) * 4);
+                banner.alpha = Mathf.Clamp01((1 - t) * 4);
                 yield return null;
             }
-            Object.Destroy(group.gameObject);
+            banner.gameObject.SetActive(false);
+            fade = null;
         }
 
         public void Deal(Image slot, RectTransform pile, int index)
         {
-            deals[slot] = hud.StartCoroutine(DealCard(slot, pile, index));
+            deals[slot] = StartCoroutine(DealCard(slot, pile, index));
         }
 
         public void StopDeal(Image slot)
         {
             if (!deals.TryGetValue(slot, out var animation)) return;
-            hud.StopCoroutine(animation);
+            StopCoroutine(animation);
             deals.Remove(slot);
             RestoreSlot(slot);
         }
@@ -99,22 +110,48 @@ namespace Roguelike.UI
             deals.Remove(slot);
         }
 
+        // Reuse inactive objects up to the peak number of simultaneous animations.
+        private Image RentCard(string name, Vector2 size)
+        {
+            var card = cards.Find(item => !item.gameObject.activeSelf);
+            if (card == null)
+            {
+                card = Graphic<Image>(name, layer, size);
+                cards.Add(card);
+            }
+            card.name = name;
+            var rect = card.rectTransform;
+            rect.sizeDelta = size;
+            rect.anchoredPosition = Vector2.zero;
+            rect.localRotation = Quaternion.identity;
+            rect.localScale = Vector3.one;
+            rect.SetAsLastSibling();
+            card.gameObject.SetActive(true);
+            return card;
+        }
+
+        private static void ReleaseCard(Image card)
+        {
+            card.gameObject.SetActive(false);
+            card.sprite = null;
+        }
+
         public void Discard(Image slot, int index)
         {
             if (slot.sprite == null) return;
-            var card = Graphic<Image>("Discard Card", layer, slot.rectTransform.sizeDelta);
+            var card = RentCard("Discard Card", slot.rectTransform.sizeDelta);
             card.sprite = slot.sprite;
             card.rectTransform.position = slot.transform.position;
             card.rectTransform.rotation = slot.transform.rotation;
-            hud.StartCoroutine(ToDiscard(card, index * .045f));
+            StartCoroutine(ToDiscard(card, index * .045f));
         }
 
         public void PlayCard(Sprite sprite)
         {
             if (sprite == null) return;
-            var card = Graphic<Image>("Played Card", layer, new Vector2(158, 206));
+            var card = RentCard("Played Card", new Vector2(158, 206));
             card.sprite = sprite;
-            hud.StartCoroutine(ToDiscard(card, .24f));
+            StartCoroutine(ToDiscard(card, .24f));
         }
 
         private IEnumerator ToDiscard(Image card, float delay)
@@ -130,15 +167,23 @@ namespace Roguelike.UI
                 rect.localScale = Vector3.one * Mathf.Lerp(1, .25f, progress);
                 yield return null;
             }
-            Object.Destroy(card.gameObject);
+            ReleaseCard(card);
         }
 
         public void Damage(Image target, int amount)
         {
-            var number = Label(layer, amount.ToString(), 72);
-            number.name = "Damage";
+            var number = numbers.Find(item => !item.gameObject.activeSelf);
+            if (number == null)
+            {
+                number = Label(layer, "", 72);
+                number.name = "Damage";
+                numbers.Add(number);
+            }
+            number.text = amount.ToString();
+            number.transform.SetAsLastSibling();
+            number.gameObject.SetActive(true);
             Vector2 center = layer.InverseTransformPoint(target.transform.position);
-            hud.StartCoroutine(AnimateDamage(number, center));
+            StartCoroutine(AnimateDamage(number, center));
         }
 
         private IEnumerator AnimateDamage(Text number, Vector2 center)
@@ -154,7 +199,7 @@ namespace Roguelike.UI
                 number.color = color;
                 yield return null;
             }
-            Object.Destroy(number.gameObject);
+            number.gameObject.SetActive(false);
         }
 
         private Text Label(Transform parent, string value, int size)
