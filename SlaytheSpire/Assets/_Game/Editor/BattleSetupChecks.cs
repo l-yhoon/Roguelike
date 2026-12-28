@@ -64,6 +64,11 @@ namespace Roguelike.Editor
                 if (turnChecks != null)
                 {
                     if (Time.frameCount < nextCheckFrame) return;
+                    var current = Object.FindFirstObjectByType<BattleSetup>();
+                    if (current.Phase == BattlePhase.EnemyTurn) return;
+                    var hud = Object.FindFirstObjectByType<BattleHud>();
+                    if (hud.transform.Find("Hand Area").GetComponentsInChildren<EventTrigger>()
+                        .Any(slot => !slot.GetComponent<Image>().raycastTarget)) return;
                     if (turnChecks.MoveNext()) nextCheckFrame = Time.frameCount + 2;
                     else Finish(null);
                     return;
@@ -217,6 +222,100 @@ namespace Roguelike.Editor
 
             Require(setup.Phase == BattlePhase.PlayerTurn && endTurn.IsInteractable(), "Battle must start on a playable player turn.");
             BattleLayoutChecks.AssertHandInput(hand);
+            setup.Enemy.AddStrength(1);
+            setup.Enemy.AddWeak(1);
+            setup.Enemy.AddWeak(1);
+            setup.Player.Combatant.AddVulnerable(1);
+            Require(intent.text == "ATTACK  7", "Intent must reflect strength, weakness and vulnerability.");
+            var statusText = setup.EnemyPortrait.transform.parent.Find("Block").GetComponent<Text>();
+            Require(statusText.text.Contains("약화 2") && statusText.text.Contains("힘 1"), "Missing stacked statuses.");
+            statusText.GetComponent<EventTrigger>().OnPointerEnter(click);
+            Require(statusText.GetComponentInChildren<Text>(true) != null
+                && statusText.transform.Find("Status Help/Description").GetComponent<Text>().text.Contains("25%"),
+                "Status tooltip is missing.");
+            statusText.GetComponent<EventTrigger>().OnPointerExit(click);
+            setup.Player.Combatant.AddStrength(2);
+            setup.Player.Combatant.AddWeak(1);
+            Require(setup.Player.Combatant.AttackDamage(6, setup.Enemy) == 6, "Player damage modifiers failed.");
+            setup.EndTurn();
+            yield return null;
+            Require(setup.Player.Combatant.CurrentHealth == 73 && setup.Player.Combatant.VulnerableTurns == 0
+                && setup.Player.Combatant.WeakTurns == 0 && setup.Enemy.WeakTurns == 1 && intent.text == "ATTACK  5",
+                "Modified attack or first status tick failed.");
+            setup.EndTurn();
+            yield return null;
+            Require(setup.Enemy.WeakTurns == 0 && setup.Enemy.Strength == 1 && intent.text == "ATTACK  7",
+                "Weak should expire while strength persists.");
+            setup.InitializeBattle();
+            Require(setup.Player.Combatant.Strength == 0 && setup.Enemy.Strength == 0 && intent.text == "ATTACK  6",
+                "Battle reset retained statuses.");
+            Debug.Log("STATUS_CHECKS_PASSED");
+            setup.Piles.Draw(5);
+            yield return null;
+            int Index(string id) => setup.Piles.Hand.ToList().IndexOf(id);
+            void DragCard(string id, Transform destination)
+            {
+                var slot = hand.GetComponentsInChildren<EventTrigger>()[Index(id)];
+                click.position = RectTransformUtility.WorldToScreenPoint(null, slot.transform.position);
+                slot.OnPointerDown(click);
+                slot.OnPointerExit(click);
+                Require(slot.GetComponent<CanvasGroup>().alpha == 0, "Moving off the slot dropped the held card.");
+                click.position = RectTransformUtility.WorldToScreenPoint(null, destination.position);
+                slot.OnDrag(click);
+                bool valid = setup.FindCard(id).TargetsEnemy
+                    ? destination == setup.EnemyPortrait.transform : destination == setup.PlayerPortrait.transform;
+                var outline = (setup.FindCard(id).TargetsEnemy ? setup.EnemyPortrait : setup.PlayerPortrait)
+                    .GetComponent<Outline>();
+                Require(outline.enabled == (valid && setup.Player.CurrentEnergy >= setup.FindCard(id).Cost),
+                    "Drop target highlight did not match card eligibility.");
+                var preview = (RectTransform)hand.Find("Card Preview");
+                Require(preview.gameObject.activeSelf, "Drag lost its preview.");
+                slot.OnPointerUp(click);
+                Require(!outline.enabled, "Release left the target highlighted.");
+                Require(!preview.gameObject.activeSelf && slot.GetComponent<CanvasGroup>().alpha == 1,
+                    "Release did not clear the held card.");
+            }
+            var hero = setup.PlayerPortrait.transform;
+            var foe = setup.EnemyPortrait.transform;
+            Require(!setup.TryPlayCard(Index("bash"), setup.Player.Combatant), "Attack accepted a friendly target.");
+            DragCard("bash", hero);
+            DragCard("defend", foe);
+            DragCard("strike", hand);
+            Require(setup.Player.CurrentEnergy == 3 && setup.Piles.Hand.Count == 10, "Cancelled card consumed resources.");
+            DragCard("bash", foe);
+            var layer = hand.parent.Find("Battle Effects");
+            Require(layer.Find("Played Card") != null && layer.Find("Damage").GetComponent<Text>().text == "8",
+                "Played card or damage feedback is missing.");
+            Require(setup.Enemy.CurrentHealth == 22 && setup.Enemy.VulnerableTurns == 2
+                && setup.Player.CurrentEnergy == 1, "Bash must deal damage before applying Vulnerable.");
+            setup.Enemy.SetBlock(3);
+            DragCard("strike", foe);
+            Require(setup.Enemy.CurrentHealth == 16 && setup.Enemy.Block == 0, "Vulnerability must apply before block.");
+            DragCard("defend", hero);
+            Require(setup.Player.CurrentEnergy == 0 && setup.Piles.Hand.Count == 8
+                && setup.Piles.DiscardPile.Count == 2 && setup.Player.Combatant.Block == 0, "Energy check failed.");
+            setup.EndTurn();
+            Require(layer.Find("Discard Card") != null && layer.Find("Turn Banner") != null,
+                "End turn did not display discarded cards and turn banner.");
+            Require(!setup.TryPlayCard(0, setup.Enemy), "Card played during enemy turn.");
+            yield return null;
+            Require(setup.Enemy.VulnerableTurns == 1, "Vulnerable duration did not decrease.");
+            setup.Piles.Draw(5);
+            DragCard("defend", hero);
+            DragCard("defend", hero);
+            Require(setup.Player.Combatant.Block == 10 && setup.Player.CurrentEnergy == 1, "Defense failed to stack.");
+            setup.EndTurn();
+            yield return null;
+            Require(setup.Enemy.VulnerableTurns == 0 && setup.Player.Combatant.CurrentHealth == 74
+                && setup.Player.Combatant.Block == 0, "Block or Vulnerable did not expire correctly.");
+            setup.Piles.Draw(5);
+            setup.Enemy.SetHealth(6);
+            DragCard("strike", foe);
+            Require(setup.Phase == BattlePhase.Victory && setup.Piles.DiscardPile.Count == 1
+                && !setup.TryPlayCard(Index("defend"), setup.Player.Combatant), "Lethal card resolution failed.");
+            Require(run.Deck.SequenceEqual(originalDeck), "Card play modified the run deck.");
+            Debug.Log("CARD_PLAY_CHECKS_PASSED");
+            setup.InitializeBattle();
             var firstAction = setup.CurrentEnemyAction;
             Require(intent.text == "ATTACK  6", "First action was not displayed.");
             endTurn.OnPointerClick(click);

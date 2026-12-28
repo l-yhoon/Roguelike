@@ -3,7 +3,7 @@ using UnityEngine;
 
 namespace Roguelike.Combat
 {
-    public enum EnemyActionType { Attack, Block }
+    public enum EnemyActionType { Attack, Block, Vulnerable, Weak, Strength }
 
     [Serializable]
     public sealed class EnemyAction

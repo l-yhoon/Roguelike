@@ -36,9 +36,16 @@ namespace Roguelike.UI
         }
 
         private void LateUpdate() => RefreshPosition();
-        public void Show(EnemyAction action)
+        public void Show(EnemyAction action, int? amount = null)
         {
-            label.text = $"{action.Type.ToString().ToUpperInvariant()}  {action.Amount}";
+            string name = action.Type switch
+            {
+                EnemyActionType.Weak => "약화",
+                EnemyActionType.Vulnerable => "취약",
+                EnemyActionType.Strength => "힘",
+                _ => action.Type.ToString().ToUpperInvariant()
+            };
+            label.text = $"{name}  {amount ?? action.Amount}";
             label.color = action.Type == EnemyActionType.Attack
                 ? new Color(1f, .66f, .44f) : new Color(.5f, .8f, 1f);
             RefreshPosition();

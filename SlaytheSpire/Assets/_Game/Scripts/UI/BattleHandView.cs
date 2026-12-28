@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using Roguelike.Cards;
+using Roguelike.Combat;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
@@ -15,7 +15,11 @@ namespace Roguelike.UI
         private static readonly Vector2 PreviewSize = new Vector2(244, 320);
         private readonly RectTransform root;
         private readonly Font font;
-        private readonly Func<string, CardDefinition> findCard;
+        private readonly BattleSetup battle;
+        private readonly BattleEffects effects;
+        private readonly RectTransform drawPile;
+        private int shownCount;
+        private Outline targetOutline;
         private readonly List<Image> slots = new List<Image>();
         private readonly Image preview;
         private readonly Text previewText;
@@ -23,11 +27,15 @@ namespace Roguelike.UI
         private readonly Text helpText;
         private IReadOnlyList<string> cards = Array.Empty<string>();
         private CanvasGroup liftedSlot;
+        private int heldIndex = -1;
+        private int pointerId;
 
-        public BattleHandView(Transform parent, Font font, Func<string, CardDefinition> findCard)
+        public BattleHandView(Transform parent, Font font, BattleSetup battle, BattleEffects effects)
         {
+            this.effects = effects;
+            drawPile = (RectTransform)parent.Find("DrawPile");
             this.font = font;
-            this.findCard = findCard;
+            this.battle = battle;
             root = CreateRect(parent, "Hand Area", Vector2.zero, Vector2.zero);
             preview = CreateImage(root, "Card Preview", Vector2.zero, PreviewSize);
             previewText = CreateLabel(preview.rectTransform, "Card Details", new Vector2(210, 275), 23);
@@ -40,6 +48,14 @@ namespace Roguelike.UI
         public void Render(IReadOnlyList<string> hand)
         {
             HidePreview();
+            bool dealing = shownCount == 0 && hand.Count > 0;
+            if (effects != null && hand.Count == 0 && battle.Phase == BattlePhase.EnemyTurn)
+            {
+                for (int i = 0; i < shownCount; i++) effects.Discard(slots[i], i);
+                effects.Turn(false, battle.TurnNumber);
+            }
+            if (dealing) effects?.Turn(true, battle.TurnNumber);
+            shownCount = hand.Count;
             cards = hand;
             while (slots.Count < cards.Count) AddSlot();
 
@@ -51,6 +67,7 @@ namespace Roguelike.UI
             for (int i = 0; i < slots.Count; i++)
             {
                 var slot = slots[i];
+                effects?.StopDeal(slot);
                 bool visible = i < cards.Count;
                 slot.gameObject.SetActive(visible);
                 if (!visible) continue;
@@ -60,17 +77,24 @@ namespace Roguelike.UI
                 var rect = slot.rectTransform;
                 rect.anchoredPosition = new Vector2(offset * step, 138 - edgeDrop * arcPosition * arcPosition);
                 rect.localRotation = Quaternion.Euler(0, 0, -edgeTilt * arcPosition);
-                var card = findCard(cards[i]);
+                var card = battle.FindCard(cards[i]);
                 slot.sprite = card?.Image;
                 slot.color = slot.sprite != null ? Color.white : PanelColor;
                 var label = slot.GetComponentInChildren<Text>(true);
                 label.text = card?.DisplayName ?? cards[i];
                 label.enabled = slot.sprite == null;
+                if (dealing) effects?.Deal(slot, drawPile, i);
             }
         }
 
         public void HidePreview()
         {
+            if (targetOutline != null) targetOutline.enabled = false;
+            if (heldIndex >= 0)
+            {
+                heldIndex = -1;
+                battle.ShowCardPrompt("");
+            }
             if (liftedSlot != null)
             {
                 liftedSlot.alpha = 1;
@@ -96,16 +120,79 @@ namespace Roguelike.UI
             label.resizeTextMaxSize = 18;
 
             var trigger = slot.gameObject.AddComponent<EventTrigger>();
-            var enter = new EventTrigger.Entry { eventID = EventTriggerType.PointerEnter };
-            enter.callback.AddListener(_ => ShowPreview(index));
-            var exit = new EventTrigger.Entry { eventID = EventTriggerType.PointerExit };
-            exit.callback.AddListener(_ =>
+            void Listen(EventTriggerType type, Action<PointerEventData> handler)
             {
-                if (liftedSlot == visibility) HidePreview();
+                var entry = new EventTrigger.Entry { eventID = type };
+                entry.callback.AddListener(data => handler((PointerEventData)data));
+                trigger.triggers.Add(entry);
+            }
+
+            Listen(EventTriggerType.PointerEnter, _ =>
+            {
+                if (heldIndex < 0) ShowPreview(index);
             });
-            trigger.triggers.Add(enter);
-            trigger.triggers.Add(exit);
+            Listen(EventTriggerType.PointerExit, _ =>
+            {
+                if (heldIndex < 0 && liftedSlot == visibility) HidePreview();
+            });
+            Listen(EventTriggerType.InitializePotentialDrag, data => data.useDragThreshold = false);
+            Listen(EventTriggerType.PointerDown, data => PickUp(index, data));
+            Listen(EventTriggerType.Drag, data => MoveCard(index, data));
+            Listen(EventTriggerType.PointerUp, data => Release(index, data));
             slots.Add(slot);
+        }
+
+        private void PickUp(int index, PointerEventData data)
+        {
+            if (heldIndex >= 0 || data.button != PointerEventData.InputButton.Left
+                || battle.Phase != BattlePhase.PlayerTurn || index >= cards.Count) return;
+            ShowPreview(index);
+            heldIndex = index;
+            pointerId = data.pointerId;
+            helpPanel.gameObject.SetActive(false);
+            preview.rectTransform.sizeDelta = CardSize;
+            MoveCard(index, data);
+        }
+
+        private void MoveCard(int index, PointerEventData data)
+        {
+            if (heldIndex != index || pointerId != data.pointerId) return;
+            if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(root, data.position,
+                data.pressEventCamera, out var point)) return;
+            var area = ((RectTransform)root.parent).rect;
+            float limit = (area.width - CardSize.x) * .5f;
+            preview.rectTransform.anchoredPosition = new Vector2(Mathf.Clamp(point.x, -limit, limit),
+                Mathf.Clamp(point.y - CardSize.y * .5f, 0, area.height - CardSize.y));
+
+            var card = battle.FindCard(cards[index]);
+            if (card == null) return;
+            bool affordable = battle.Player.CurrentEnergy >= card.Cost;
+            bool onTarget = IsOnTarget(card.TargetsEnemy, data);
+            var target = card.TargetsEnemy ? battle.EnemyPortrait : battle.PlayerPortrait;
+            targetOutline = target.GetComponent<Outline>();
+            if (targetOutline == null) targetOutline = target.gameObject.AddComponent<Outline>();
+            targetOutline.effectDistance = new Vector2(3, 3);
+            targetOutline.effectColor = new Color(1f, .8f, .26f, .95f);
+            targetOutline.enabled = affordable && onTarget;
+            preview.color = !affordable ? new Color(1, .55f, .55f) : onTarget ? new Color(.75f, 1, .75f) : Color.white;
+            battle.ShowCardPrompt(!affordable ? "에너지가 부족합니다." :
+                onTarget ? "놓아서 사용" : card.TargetsEnemy ? "적에게 끌어 놓으세요." : "내 캐릭터에게 끌어 놓으세요.");
+        }
+
+        private bool IsOnTarget(bool enemy, PointerEventData data)
+        {
+            var portrait = enemy ? battle.EnemyPortrait : battle.PlayerPortrait;
+            return RectTransformUtility.RectangleContainsScreenPoint(portrait.rectTransform,
+                data.position, data.pressEventCamera);
+        }
+
+        private void Release(int index, PointerEventData data)
+        {
+            if (heldIndex != index || pointerId != data.pointerId || data.button != PointerEventData.InputButton.Left) return;
+            HidePreview();
+            var card = battle.FindCard(cards[index]);
+            if (card == null || !IsOnTarget(card.TargetsEnemy, data)) return;
+            battle.TryPlayCard(index, card.TargetsEnemy ? battle.Enemy : battle.Player.Combatant);
         }
 
         private void ShowPreview(int index)
@@ -115,7 +202,8 @@ namespace Roguelike.UI
             HidePreview();
             liftedSlot = slots[index].GetComponent<CanvasGroup>();
             liftedSlot.alpha = 0;
-            var card = findCard(cards[index]);
+            var card = battle.FindCard(cards[index]);
+            preview.rectTransform.sizeDelta = PreviewSize;
             float x = slots[index].rectTransform.anchoredPosition.x;
             preview.rectTransform.anchoredPosition = new Vector2(x, 228);
             preview.sprite = card?.Image;

@@ -77,8 +77,8 @@ namespace Roguelike.Editor
             StringValue(setup, "energyFormat", "{0}/{1}");
             BattleSceneTools.Set(hud, "battle", setup);
             BattleSceneTools.Set(hud, "run", run);
-            var serializedHud = new SerializedObject(hud);
-            var definitions = serializedHud.FindProperty("cardDefinitions");
+            serializedSetup.Update();
+            var definitions = serializedSetup.FindProperty("cardDefinitions");
             string[] definitionGuids = AssetDatabase.FindAssets("t:CardDefinition", new[] { Root + "Data/Cards" });
             definitions.arraySize = definitionGuids.Length;
             for (int i = 0; i < definitionGuids.Length; i++)
@@ -86,7 +86,7 @@ namespace Roguelike.Editor
                 string path = AssetDatabase.GUIDToAssetPath(definitionGuids[i]);
                 definitions.GetArrayElementAtIndex(i).objectReferenceValue = AssetDatabase.LoadAssetAtPath<CardDefinition>(path);
             }
-            serializedHud.ApplyModifiedPropertiesWithoutUndo();
+            serializedSetup.ApplyModifiedPropertiesWithoutUndo();
 
             var bar = Image(hudRoot, "Top Status Bar", new Vector2(0, 333), new Vector2(1280, 54), new Color(.19f, .23f, .25f, .97f));
             bar.rectTransform.anchorMin = new Vector2(0, 1);

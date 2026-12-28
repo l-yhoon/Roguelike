@@ -1,5 +1,6 @@
 using Roguelike.Combat;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 namespace Roguelike.UI
@@ -12,6 +13,10 @@ namespace Roguelike.UI
         [SerializeField] private Image healthFill;
         [SerializeField] private Text blockLabel;
         private CombatantState state;
+        private Color healthColor;
+        private Text statusHelp;
+        private void Awake() => healthColor = healthFill.color;
+        public Image Portrait => portrait;
         private Sprite boundsSprite;
         private Vector2 visibleMin;
         private Vector2 visibleMax;
@@ -59,6 +64,7 @@ namespace Roguelike.UI
             nameLabel.text = displayName;
             portrait.sprite = sprite;
             portrait.enabled = sprite != null;
+            if (Application.isPlaying && statusHelp == null) CreateStatusHelp();
             state.Changed += Refresh;
             Refresh();
         }
@@ -67,11 +73,59 @@ namespace Roguelike.UI
         {
             healthLabel.text = $"{state.CurrentHealth} / {state.MaxHealth}";
             healthFill.fillAmount = (float)state.CurrentHealth / state.MaxHealth;
-            blockLabel.text = state.Block > 0 ? $"BLOCK {state.Block}" : "";
+            var bar = (RectTransform)healthFill.transform.parent;
+            if (Application.isPlaying)
+                healthFill.color = state.Block > 0 ? new Color(.37f, .68f, 1) : healthColor;
+            blockLabel.rectTransform.anchoredPosition = bar.anchoredPosition + new Vector2(0, 25);
+            blockLabel.font = healthLabel.font;
+            blockLabel.fontSize = 16;
+            string block = state.Block > 0 ? $"<color=#9CDEFF>방어도 {state.Block}</color>" : "";
+            string vulnerable = state.VulnerableTurns > 0 ? $"<color=#FFAB9E>취약 {state.VulnerableTurns}</color>" : "";
+            string weak = state.WeakTurns > 0 ? $"<color=#E1BCFF>약화 {state.WeakTurns}</color>" : "";
+            string strength = state.Strength > 0 ? $"<color=#FFDB80>힘 {state.Strength}</color>" : "";
+            blockLabel.text = $"{block}  {vulnerable}  {weak}  {strength}".Trim();
+            blockLabel.raycastTarget = blockLabel.text.Length > 0;
+            if (statusHelp == null) return;
+            if (!blockLabel.raycastTarget) statusHelp.transform.parent.gameObject.SetActive(false);
+            statusHelp.text = (
+                (state.Block > 0 ? $"방어도 · 피해를 최대 {state.Block} 흡수합니다.\n" : "") +
+                (state.VulnerableTurns > 0 ? $"취약 · 받는 공격 피해 50% 증가 ({state.VulnerableTurns}턴)\n" : "") +
+                (state.WeakTurns > 0 ? $"약화 · 주는 공격 피해 25% 감소 ({state.WeakTurns}턴)\n" : "") +
+                (state.Strength > 0 ? $"힘 · 전투 중 공격 피해 {state.Strength} 증가" : "")).TrimEnd();
+            statusHelp.transform.parent.GetComponent<RectTransform>().sizeDelta =
+                new Vector2(324, statusHelp.preferredHeight + 24);
+        }
+
+        private void CreateStatusHelp()
+        {
+            var panel = new GameObject("Status Help", typeof(RectTransform)).AddComponent<Image>();
+            panel.transform.SetParent(blockLabel.transform, false);
+            panel.rectTransform.pivot = new Vector2(.5f, 0);
+            panel.rectTransform.anchoredPosition = new Vector2(0, 18);
+            panel.color = new Color(.08f, .12f, .14f, .97f);
+            panel.raycastTarget = false;
+            statusHelp = new GameObject("Description", typeof(RectTransform)).AddComponent<Text>();
+            statusHelp.transform.SetParent(panel.transform, false);
+            statusHelp.rectTransform.anchorMin = Vector2.zero;
+            statusHelp.rectTransform.anchorMax = Vector2.one;
+            statusHelp.rectTransform.sizeDelta = new Vector2(-24, -16);
+            statusHelp.font = healthLabel.font;
+            statusHelp.fontSize = 16;
+            statusHelp.alignment = TextAnchor.MiddleLeft;
+            statusHelp.raycastTarget = false;
+            panel.gameObject.SetActive(false);
+            var trigger = blockLabel.gameObject.AddComponent<EventTrigger>();
+            var enter = new EventTrigger.Entry { eventID = EventTriggerType.PointerEnter };
+            enter.callback.AddListener(_ => panel.gameObject.SetActive(blockLabel.raycastTarget));
+            var exit = new EventTrigger.Entry { eventID = EventTriggerType.PointerExit };
+            exit.callback.AddListener(_ => panel.gameObject.SetActive(false));
+            trigger.triggers.Add(enter);
+            trigger.triggers.Add(exit);
         }
 
         public void Unbind()
         {
+            if (statusHelp != null) statusHelp.transform.parent.gameObject.SetActive(false);
             if (state != null) state.Changed -= Refresh;
             state = null;
         }

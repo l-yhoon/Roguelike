@@ -3,7 +3,7 @@ using UnityEngine;
 
 namespace Roguelike.Cards
 {
-    public enum CardEffectType { Damage, Block, Vulnerable }
+    public enum CardEffectType { Damage, Block, Vulnerable, Weak, Strength }
 
     [Serializable]
     public sealed class CardEffect
@@ -34,5 +34,7 @@ namespace Roguelike.Cards
         public int EffectCount => effects.Length;
         public CardEffect GetEffect(int index) => effects[index];
         public string HoverHelp => hoverHelp;
+        public bool TargetsEnemy => Array.Exists(effects, effect => effect.Type == CardEffectType.Damage
+            || effect.Type == CardEffectType.Vulnerable || effect.Type == CardEffectType.Weak);
     }
 }

@@ -9,7 +9,46 @@ namespace Roguelike.Combat
         public int MaxHealth { get; }
         public int CurrentHealth { get; private set; }
         public int Block { get; private set; }
+        public int VulnerableTurns { get; private set; }
+        public int WeakTurns { get; private set; }
+        public int Strength { get; private set; }
         public event Action Changed;
+
+        public void AddVulnerable(int turns)
+        {
+            VulnerableTurns = AddClamped(VulnerableTurns, turns);
+            Changed?.Invoke();
+        }
+
+        public void AddWeak(int turns)
+        {
+            WeakTurns = AddClamped(WeakTurns, turns);
+            Changed?.Invoke();
+        }
+
+        public void AddStrength(int amount)
+        {
+            Strength = AddClamped(Strength, amount);
+            Changed?.Invoke();
+        }
+
+        private static int AddClamped(int current, int amount) =>
+            (int)Math.Max(0L, Math.Min(int.MaxValue, (long)current + amount));
+
+        public int AttackDamage(int baseDamage, CombatantState target)
+        {
+            // Round only once, after all modifiers and before block.
+            long damage = Math.Max(0L, (long)baseDamage + Strength);
+            int weakFactor = WeakTurns > 0 ? 3 : 4;
+            int vulnerableFactor = target.VulnerableTurns > 0 ? 3 : 2;
+            return (int)Math.Min(int.MaxValue, damage * weakFactor * vulnerableFactor / 8);
+        }
+
+        public void TakeAttack(int damage)
+        {
+            if (damage <= 0) return;
+            TakeDamage(VulnerableTurns > 0 ? (int)Math.Min(int.MaxValue, damage * 3L / 2) : damage);
+        }
 
         public CombatantState(int maxHealth)
         {

@@ -13,7 +13,6 @@ namespace Roguelike.UI
     {
         [SerializeField] private BattleSetup battle;
         [SerializeField] private RunState run;
-        [SerializeField] private CardDefinition[] cardDefinitions = Array.Empty<CardDefinition>();
         [SerializeField] private Text playerName;
         [SerializeField] private Text characterName;
         [SerializeField] private Text health;
@@ -32,23 +31,35 @@ namespace Roguelike.UI
         private PlayerBattleState observedPlayer;
         private CardPileState observedPiles;
         private BattleHandView handView;
+        private BattleEffects effects;
 
         private void OnEnable()
         {
             battle.Initialized += BindBattle;
+            battle.CardPlayed += ShowPlayedCard;
+            battle.DamageShown += ShowDamage;
             run.Changed += Refresh;
             BindBattle();
         }
         private void OnDisable()
         {
+            handView?.HidePreview();
             battle.Initialized -= BindBattle;
+            battle.CardPlayed -= ShowPlayedCard;
+            battle.DamageShown -= ShowDamage;
             run.Changed -= Refresh;
             UnbindBattle();
             handView?.Render(Array.Empty<string>());
+            effects?.Clear();
         }
         public void BindBattle()
         {
             UnbindBattle();
+            if (Application.isPlaying)
+            {
+                effects ??= new BattleEffects(this, popupBody.font, (RectTransform)transform.Find("DiscardPile"));
+                effects.Clear();
+            }
             observedPlayer = battle.Player;
             observedPiles = battle.Piles;
             if (observedPlayer != null) observedPlayer.Combatant.Changed += Refresh;
@@ -84,9 +95,18 @@ namespace Roguelike.UI
         {
             drawCount.text = (observedPiles?.DrawPile.Count ?? 0).ToString();
             discardCount.text = (observedPiles?.DiscardPile.Count ?? 0).ToString();
-            handView ??= new BattleHandView(transform, popupBody.font, FindCard);
+            handView ??= new BattleHandView(transform, popupBody.font, battle, effects);
             handView.Render(observedPiles?.Hand ?? Array.Empty<string>());
         }
+
+        private void ShowPlayedCard(CardDefinition card) => effects?.PlayCard(card.Image);
+        private void ShowDamage(Image target, int amount) => effects?.Damage(target, amount);
+
+        private void OnApplicationFocus(bool focused)
+        {
+            if (!focused) handView?.HidePreview();
+        }
+
         public void ShowMap() => Show("지도", $"1막 · {run.Floor}층\n\n아직 생성된 경로가 없습니다.");
         public void ShowDeck() => Show("전체 카드", CardList(run.Deck));
         public void ShowDraw() => Show("뽑을 카드", CardList(observedPiles?.DrawPile ?? Array.Empty<string>()));
@@ -115,12 +135,6 @@ namespace Roguelike.UI
             popup.SetActive(true);
             popup.transform.SetAsLastSibling();
         }
-        private CardDefinition FindCard(string id)
-        {
-            foreach (var card in cardDefinitions)
-                if (card != null && card.Id == id) return card;
-            return null;
-        }
         private string CardList(IReadOnlyList<string> cards)
         {
             if (cards.Count == 0) return "카드가 없습니다.";
@@ -132,7 +146,7 @@ namespace Roguelike.UI
             }
             var text = new StringBuilder($"총 {cards.Count}장\n\n");
             foreach (var entry in counts)
-                text.AppendLine($"{FindCard(entry.Key)?.DisplayName ?? RunState.CardName(entry.Key)}  × {entry.Value}");
+                text.AppendLine($"{battle.FindCard(entry.Key)?.DisplayName ?? RunState.CardName(entry.Key)}  × {entry.Value}");
             return text.ToString();
         }
     }
