@@ -46,8 +46,6 @@ namespace Roguelike.Combat
             if (enemy.CurrentHealth == 0 || hero.CurrentHealth == 0) return;
             if (action.Type == EnemyActionType.Attack) Attack(enemy, hero, action.Amount);
             if (hero.CurrentHealth == 0) return;
-            // An incoming debuff must survive until the next enemy action.
-            hero.TickVulnerable();
             switch (action.Type)
             {
                 case EnemyActionType.Block: enemy.SetBlock(action.Amount); break;

@@ -54,7 +54,8 @@ namespace Roguelike.Editor
                 Canvas.ForceUpdateCanvases();
                 LayoutRebuilder.ForceRebuildLayoutImmediate((RectTransform)canvas.transform);
                 Canvas.ForceUpdateCanvases();
-                Object.FindFirstObjectByType<EnemyIntentView>().RefreshPosition();
+                foreach (var intent in Object.FindObjectsByType<EnemyIntentView>(FindObjectsSortMode.None))
+                    intent.RefreshPosition();
                 validate?.Invoke(canvas);
                 camera.Render();
                 RenderTexture.active = target;

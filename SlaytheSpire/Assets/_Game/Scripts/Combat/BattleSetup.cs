@@ -10,7 +10,13 @@ namespace Roguelike.Combat
     public sealed class BattleSetup : MonoBehaviour
     {
         private readonly Dictionary<string, CardDefinition> cards = new Dictionary<string, CardDefinition>();
-        private readonly List<CombatantView> opponents = new List<CombatantView>();
+        private const int MaxEnemies = 3;
+        private readonly List<EnemyCombatant> opponents = new List<EnemyCombatant>();
+        private readonly List<CombatantView> enemySlots = new List<CombatantView>();
+        [SerializeField] private EnemyDefinition[] additionalEnemies = System.Array.Empty<EnemyDefinition>();
+        private int nextEnemy;
+        private bool expireVulnerable;
+        public IReadOnlyList<EnemyCombatant> Enemies => opponents;
         private BattleTurns turns;
         private CombatResolver resolver;
 
@@ -25,7 +31,6 @@ namespace Roguelike.Combat
         [SerializeField] private RunState runState;
         [SerializeField] private CardDefinition[] cardDefinitions = System.Array.Empty<CardDefinition>();
         [SerializeField] private string energyFormat = "ENERGY  {0} / {1}";
-        private int enemyActionIndex;
         public int TurnNumber => turns?.Number ?? 0;
         public event System.Action<CardDefinition> CardPlayed;
         public event System.Action<Image, int> DamageShown;
@@ -34,9 +39,9 @@ namespace Roguelike.Combat
         public CardPileState Piles { get; private set; }
         public event System.Action Initialized;
         public PlayerBattleState Player { get; private set; }
-        public CombatantState Enemy { get; private set; }
-        public EnemyDefinition SelectedEnemy { get; private set; }
-        public EnemyAction CurrentEnemyAction { get; private set; }
+        public CombatantState Enemy => opponents.Count == 0 ? null : opponents[0].State;
+        public EnemyDefinition SelectedEnemy => opponents.Count == 0 ? null : opponents[0].Definition;
+        public EnemyAction CurrentEnemyAction => opponents.Count == 0 ? null : opponents[0].Action;
         public BattlePhase Phase => turns?.Phase ?? BattlePhase.Inactive;
         public Image EnemyPortrait => enemyView.Portrait;
         public Image PlayerPortrait => playerView.Portrait;
@@ -49,8 +54,8 @@ namespace Roguelike.Combat
         public CombatantView TargetAt(bool enemy, Vector2 position, Camera camera)
         {
             if (!enemy) return playerView.Contains(position, camera) ? playerView : null;
-            foreach (var view in opponents)
-                if (view.Contains(position, camera)) return view;
+            foreach (var opponent in opponents)
+                if (opponent.View.Contains(position, camera)) return opponent.View;
             return null;
         }
 
@@ -72,8 +77,8 @@ namespace Roguelike.Combat
 
         private CombatantView FindOpponent(CombatantState target)
         {
-            foreach (var view in opponents)
-                if (view.State == target) return view;
+            foreach (var opponent in opponents)
+                if (opponent.State == target) return opponent.View;
             return null;
         }
 
@@ -103,6 +108,8 @@ namespace Roguelike.Combat
         {
             if (!isActiveAndEnabled || Phase != BattlePhase.PlayerTurn || resolver.PlayingCard) return;
             statusLabel.text = "";
+            nextEnemy = 0;
+            expireVulnerable = Player.Combatant.VulnerableTurns > 0;
             turns.EndPlayerTurn(Time.time);
         }
 
@@ -135,25 +142,18 @@ namespace Roguelike.Combat
 
             Player = new PlayerBattleState(character);
             if (runState != null) Piles = new CardPileState(runState.Deck);
-            SelectedEnemy = selected;
-            Enemy = new CombatantState(selected.MaxHealth);
             playerView.gameObject.SetActive(true);
-            enemyView.gameObject.SetActive(true);
             playerView.Bind(character.DisplayName, character.Portrait, Player.Combatant);
-            enemyView.Bind(selected.DisplayName, selected.Portrait, Enemy);
-            opponents.Add(enemyView);
+            BindEnemies(selected);
             resolver = new CombatResolver();
             resolver.CardPlayed += OnCardPlayed;
             resolver.DamageDealt += OnDamage;
             turns = new BattleTurns(Player, Piles);
             turns.PhaseChanged += RefreshEndTurnButton;
-            turns.EnemyActionDue += ResolveEnemyTurn;
-            intentView.BindTarget(enemyView);
-            enemyActionIndex = 0;
-            ShowEnemyAction();
+            turns.ResolveNextEnemy = ResolveNextEnemy;
+            PlanEnemyActions();
             Player.Changed += RefreshEnergy;
             Player.Combatant.Changed += CheckBattleResult;
-            Enemy.Changed += CheckBattleResult;
             statusLabel.text = "";
             turns.BeginPlayerTurn();
             Initialized?.Invoke();
@@ -161,46 +161,124 @@ namespace Roguelike.Combat
 
         private void OnCardPlayed(CardDefinition card) => CardPlayed?.Invoke(card);
 
-        private void ResolveEnemyTurn()
+        private void BindEnemies(EnemyDefinition first)
         {
-            resolver.ResolveEnemyAction(CurrentEnemyAction, Enemy, Player.Combatant);
-            if (Phase != BattlePhase.EnemyTurn) return;
-            enemyActionIndex = (enemyActionIndex + 1) % SelectedEnemy.ActionCount;
-            ShowEnemyAction();
+            // Clone before Bind creates runtime tooltips and listeners. Reuse slots on reset.
+            if (enemySlots.Count == 0)
+            {
+                intentView.BindTarget(enemyView);
+                enemySlots.Add(enemyView);
+                for (int i = 1; i < MaxEnemies; i++)
+                {
+                    var copy = Instantiate(enemyView, enemyView.transform.parent, false);
+                    copy.name = $"Enemy {i + 1}";
+                    copy.transform.SetSiblingIndex(enemyView.transform.GetSiblingIndex() + i);
+                    enemySlots.Add(copy);
+                }
+            }
+
+            AddEnemy(first);
+            foreach (var definition in additionalEnemies)
+            {
+                if (opponents.Count == MaxEnemies) break;
+                if (definition != null && definition.IsValid) AddEnemy(definition);
+            }
+            for (int i = 0; i < opponents.Count; i++)
+            {
+                var rect = (RectTransform)opponents[i].View.transform;
+                float x = opponents.Count switch
+                {
+                    1 => .75f,
+                    2 => .60f + i * .22f,
+                    _ => .52f + i * .17f
+                };
+                // Keep names above the hand fan, accounting for the smaller three-enemy layout.
+                float y = opponents.Count switch { 2 => .55f, 3 => .51f, _ => .48f };
+                rect.anchorMin = rect.anchorMax = new Vector2(x, y);
+                rect.anchoredPosition = Vector2.zero;
+                rect.localScale = Vector3.one * (opponents.Count == 3 ? .8f : 1f);
+            }
         }
 
-        private void ShowEnemyAction()
+        private void AddEnemy(EnemyDefinition definition)
         {
-            CurrentEnemyAction = SelectedEnemy.GetAction(enemyActionIndex);
-            RefreshIntent();
+            var view = enemySlots[opponents.Count];
+            var intent = view.GetComponentInChildren<EnemyIntentView>(true);
+            var opponent = new EnemyCombatant(definition, view, intent);
+            opponents.Add(opponent);
+            view.gameObject.SetActive(true);
+            view.Bind(definition.DisplayName, definition.Portrait, opponent.State);
+            view.Portrait.color = definition.Tint;
+            intent.BindTarget(view);
+            opponent.State.Changed += CheckBattleResult;
         }
 
-        private void RefreshIntent()
+        private bool ResolveNextEnemy()
         {
-            var action = CurrentEnemyAction;
-            int amount = action.Type == EnemyActionType.Attack
-                ? Enemy.AttackDamage(action.Amount, Player.Combatant) : action.Amount;
-            intentView.Show(action, amount);
+            while (nextEnemy < opponents.Count)
+            {
+                var opponent = opponents[nextEnemy++];
+                if (!opponent.Alive) continue;
+                resolver.ResolveEnemyAction(opponent.Action, opponent.State, Player.Combatant);
+                if (Phase != BattlePhase.EnemyTurn) return true;
+                if (opponent.Alive) opponent.CompleteAction();
+                break;
+            }
+
+            while (nextEnemy < opponents.Count && !opponents[nextEnemy].Alive) nextEnemy++;
+            if (nextEnemy < opponents.Count) return false;
+
+            // Vulnerability lasts a whole enemy phase, regardless of group size.
+            if (expireVulnerable) Player.Combatant.TickVulnerable();
+            PlanEnemyActions();
+            return true;
+        }
+
+        private void PlanEnemyActions()
+        {
+            int alive = 0;
+            foreach (var opponent in opponents)
+                if (opponent.Alive) alive++;
+            foreach (var opponent in opponents)
+                if (opponent.Alive) opponent.Plan(alive == 1 && opponents.Count > 1);
+            RefreshIntents();
+        }
+
+        private void RefreshIntents()
+        {
+            foreach (var opponent in opponents)
+            {
+                var action = opponent.Action;
+                if (action == null) continue;
+                int amount = action.Type == EnemyActionType.Attack
+                    ? opponent.State.AttackDamage(action.Amount, Player.Combatant) : action.Amount;
+                opponent.Intent.Show(action, amount);
+            }
         }
 
         private void CheckBattleResult()
         {
             if (Phase == BattlePhase.Victory || Phase == BattlePhase.Defeat) return;
+            bool anyAlive = false;
+            foreach (var opponent in opponents)
+            {
+                if (opponent.Alive) anyAlive = true;
+                else if (opponent.View.gameObject.activeSelf)
+                {
+                    opponent.ClearIntent();
+                    opponent.View.gameObject.SetActive(false);
+                }
+            }
 
-            if (Player.Combatant.CurrentHealth == 0)
-                FinishBattle(BattlePhase.Defeat, "패배");
-            else if (Enemy.CurrentHealth == 0)
-                FinishBattle(BattlePhase.Victory, "승리");
-            else if (Phase == BattlePhase.PlayerTurn)
-                RefreshIntent();
-        }
-
-        private void FinishBattle(BattlePhase result, string message)
-        {
-            turns.Finish(result == BattlePhase.Victory);
-            CurrentEnemyAction = null;
-            intentView.Clear();
-            statusLabel.text = message;
+            if (Player.Combatant.CurrentHealth == 0 || !anyAlive)
+            {
+                bool victory = Player.Combatant.CurrentHealth > 0;
+                turns.Finish(victory);
+                foreach (var opponent in opponents) opponent.ClearIntent();
+                statusLabel.text = victory ? "승리" : "패배";
+            }
+            else if (Phase == BattlePhase.PlayerTurn || Phase == BattlePhase.EnemyTurn)
+                RefreshIntents();
         }
 
         private void RefreshEndTurnButton()
@@ -220,7 +298,7 @@ namespace Roguelike.Combat
             if (turns != null)
             {
                 turns.PhaseChanged -= RefreshEndTurnButton;
-                turns.EnemyActionDue -= ResolveEnemyTurn;
+                turns.ResolveNextEnemy = null;
                 turns = null;
             }
             if (resolver != null)
@@ -229,6 +307,13 @@ namespace Roguelike.Combat
                 resolver.DamageDealt -= OnDamage;
                 resolver = null;
             }
+            foreach (var opponent in opponents)
+            {
+                opponent.State.Changed -= CheckBattleResult;
+                if (opponent.View == null) continue;
+                opponent.View.Unbind();
+                opponent.View.gameObject.SetActive(false);
+            }
             opponents.Clear();
             RefreshEndTurnButton();
             if (Player != null)
@@ -236,13 +321,8 @@ namespace Roguelike.Combat
                 Player.Changed -= RefreshEnergy;
                 Player.Combatant.Changed -= CheckBattleResult;
             }
-            if (Enemy != null) Enemy.Changed -= CheckBattleResult;
             if (playerView != null) playerView.Unbind();
-            if (enemyView != null) enemyView.Unbind();
             Player = null;
-            Enemy = null;
-            SelectedEnemy = null;
-            CurrentEnemyAction = null;
             Piles = null;
         }
         private void OnDestroy() => ReleaseState();

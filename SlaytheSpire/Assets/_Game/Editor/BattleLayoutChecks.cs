@@ -60,7 +60,11 @@ namespace Roguelike.Editor
                     AssertInside(stage, (RectTransform)child, 8, 0);
             AssertInside(stage, (RectTransform)stage.Find("Player"), 8);
             AssertInside(stage, (RectTransform)stage.Find("Enemy"), 8);
-            AssertIntentAlignment(stage.GetComponentInChildren<EnemyIntentView>(true));
+            foreach (var intent in stage.GetComponentsInChildren<EnemyIntentView>())
+            {
+                AssertInside(stage, (RectTransform)intent.transform.parent, 8);
+                AssertIntentAlignment(intent);
+            }
             Require(((RectTransform)hud.Find("DrawPile")).anchorMin == Vector2.zero,
                 "Draw pile must use a bottom-left anchor.");
             Require(((RectTransform)hud.Find("DiscardPile")).anchorMin == Vector2.right,

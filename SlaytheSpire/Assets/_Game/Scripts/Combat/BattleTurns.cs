@@ -18,7 +18,7 @@ namespace Roguelike.Combat
         public BattlePhase Phase { get; private set; }
         public int Number { get; private set; }
         public event Action PhaseChanged;
-        public event Action EnemyActionDue;
+        public Func<bool> ResolveNextEnemy { get; set; }
 
         public BattleTurns(PlayerBattleState player, CardPileState piles)
         {
@@ -57,9 +57,8 @@ namespace Roguelike.Combat
                 BeginPlayerTurn();
                 return;
             }
-            enemyActed = true;
             nextActionAt = now + EnemyRecovery;
-            EnemyActionDue?.Invoke();
+            enemyActed = ResolveNextEnemy();
         }
 
         public void Finish(bool victory) => SetPhase(victory ? BattlePhase.Victory : BattlePhase.Defeat);

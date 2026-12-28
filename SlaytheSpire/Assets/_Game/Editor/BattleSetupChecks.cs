@@ -220,6 +220,68 @@ namespace Roguelike.Editor
             var originalDeck = run.Deck.ToArray();
             var hand = Object.FindFirstObjectByType<BattleHud>().transform.Find("Hand Area");
 
+            Require(setup.Enemies.Count == 2, "Expected two starting opponents.");
+            var first = setup.Enemies[0];
+            var second = setup.Enemies[1];
+            setup.Piles.Draw(5);
+            yield return null;
+            var strike = hand.GetComponentsInChildren<EventTrigger>()[setup.Piles.Hand.ToList().IndexOf("strike")];
+            click.position = RectTransformUtility.WorldToScreenPoint(null, strike.transform.position);
+            strike.OnPointerDown(click);
+            click.position = RectTransformUtility.WorldToScreenPoint(null, second.View.Portrait.transform.position);
+            strike.OnDrag(click);
+            Require(second.View.TargetOutline.enabled && !first.View.TargetOutline.enabled, "Wrong enemy highlighted.");
+            strike.OnPointerUp(click);
+            Require(second.State.CurrentHealth == 14 && first.State.CurrentHealth == 30, "Strike hit the wrong enemy.");
+            second.State.SetHealth(10);
+            setup.Player.Combatant.AddVulnerable(1);
+            setup.EndTurn();
+            yield return null;
+            Require(setup.Player.Combatant.CurrentHealth == 65 && setup.Player.Combatant.VulnerableTurns == 0
+                && second.Action.Type == EnemyActionType.Block, "Locked attacks or group vulnerability failed.");
+            setup.EndTurn();
+            yield return null;
+            Require(second.State.Block == 6 && second.Action.Type == EnemyActionType.Weak, "Guard cooldown failed.");
+            first.State.SetHealth(0);
+            Require(setup.Phase == BattlePhase.PlayerTurn && !first.View.gameObject.activeSelf
+                && second.Action.Type == EnemyActionType.Weak, "Death changed the surviving enemy's plan.");
+            setup.EndTurn();
+            yield return null;
+            Require(setup.Player.Combatant.CurrentHealth == 59 && setup.Player.Combatant.WeakTurns == 1
+                && second.Action.Type == EnemyActionType.Strength, "Dead opponent acted or survivor failed to adapt.");
+            setup.EndTurn();
+            yield return null;
+            Require(second.State.Strength == 2 && second.Action.Type == EnemyActionType.Block, "Guard never became available.");
+            setup.EndTurn();
+            yield return null;
+            Require(second.Action.Type == EnemyActionType.Attack && second.State.Strength == 2, "Rotation failed to resume.");
+            second.State.TakeDamage(100);
+            Require(setup.Phase == BattlePhase.Victory && second.Action == null, "Group victory failed.");
+            setup.InitializeBattle();
+            setup.Enemies[1].State.SetBlock(3);
+            setup.Player.Combatant.SetHealth(1);
+            setup.EndTurn();
+            yield return null;
+            Require(setup.Phase == BattlePhase.Defeat && setup.Enemies[1].State.Block == 3, "Enemy acted after defeat.");
+
+            serialized.Update();
+            var companions = serialized.FindProperty("additionalEnemies");
+            companions.arraySize = 2;
+            companions.GetArrayElementAtIndex(1).objectReferenceValue = second.Definition;
+            serialized.ApplyModifiedPropertiesWithoutUndo();
+            setup.InitializeBattle();
+            yield return null;
+            Require(setup.Enemies.Count == 3 && setup.Enemies[1].State != setup.Enemies[2].State, "Shared enemy state.");
+            foreach (var opponent in setup.Enemies)
+                Require(setup.TargetAt(true, RectTransformUtility.WorldToScreenPoint(null, opponent.View.Portrait.transform.position),
+                    null) == opponent.View, "Unreachable opponent.");
+            serialized.Update();
+            serialized.FindProperty("additionalEnemies").arraySize = 0;
+            serialized.ApplyModifiedPropertiesWithoutUndo();
+            setup.InitializeBattle();
+            yield return null;
+            Debug.Log("GROUP_AI_CHECKS_PASSED");
+
             Require(setup.Phase == BattlePhase.PlayerTurn && endTurn.IsInteractable(), "Battle must start on a playable player turn.");
             BattleLayoutChecks.AssertHandInput(hand);
             int attackIndex = setup.Piles.Hand.ToList().FindIndex(id => setup.FindCard(id).TargetsEnemy);
@@ -298,8 +360,8 @@ namespace Roguelike.Editor
             Require(setup.Player.CurrentEnergy == 3 && setup.Piles.Hand.Count == 10, "Cancelled card consumed resources.");
             DragCard("bash", foe);
             var layer = hand.parent.Find("Battle Effects");
-            var firstPlayedCard = layer.Find("Played Card");
-            var firstNumber = layer.Find("Damage");
+            var firstPlayedCard = layer.GetComponentsInChildren<Image>().Single(image => image.name == "Played Card").transform;
+            var firstNumber = layer.GetComponentsInChildren<Text>().Single(label => label.name == "Damage").transform;
             Require(firstPlayedCard.gameObject.activeSelf && firstNumber.gameObject.activeSelf
                 && firstNumber.GetComponent<Text>().text == "8",
                 "Played card or damage feedback is missing.");

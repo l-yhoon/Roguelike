@@ -4329,6 +4329,8 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::Roguelike.Combat.BattleSetup
   character: {fileID: 11400000, guid: 715acd71d10a0644c9c1c2a8b35debcd, type: 2}
   enemyPool: {fileID: 11400000, guid: 1c845ed667a08c0488e846335b036665, type: 2}
+  additionalEnemies:
+  - {fileID: 11400000, guid: 674c379d39e0489396d684940262604a, type: 2}
   playerView: {fileID: 1413158952}
   enemyView: {fileID: 2140004950}
   intentView: {fileID: 2110503811}

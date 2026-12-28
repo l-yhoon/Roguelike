@@ -23,7 +23,8 @@ namespace Roguelike.UI
         private void Awake()
         {
             healthColor = healthFill.color;
-            TargetOutline = portrait.gameObject.AddComponent<Outline>();
+            TargetOutline = portrait.GetComponent<Outline>();
+            if (TargetOutline == null) TargetOutline = portrait.gameObject.AddComponent<Outline>();
             TargetOutline.effectDistance = new Vector2(3, 3);
             TargetOutline.effectColor = new Color(1f, .8f, .26f, .95f);
             TargetOutline.enabled = false;
